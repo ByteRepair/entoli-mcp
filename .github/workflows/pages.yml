@@ -1,0 +1,77 @@
+name: Client document
+
+# Serves Entoli's OAuth client document for MCP servers at
+# https://mcp.entoli.byterepair.io/oauth/client.json. The document's one
+# source is tool/mcp/oauth-client.json in ByteRepair/entoli, read here at the
+# latest release: it names the redirect ports released apps listen on.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "ByteRepair/entoli ref to take it from (default: the latest release)"
+        required: false
+        default: ""
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      found: ${{ steps.document.outputs.found }}
+    steps:
+      - id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.ref }}
+        run: |
+          ref="${ASKED:-$(gh api repos/ByteRepair/entoli/releases/latest --jq .tag_name)}"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Taking the document from ByteRepair/entoli at $ref"
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ByteRepair/entoli
+          ref: ${{ steps.ref.outputs.ref }}
+          path: entoli
+          sparse-checkout: tool/mcp
+          persist-credentials: false
+
+      # A release from before the document leaves what is deployed as it is.
+      - id: document
+        run: |
+          source=entoli/tool/mcp/oauth-client.json
+          if [ ! -f "$source" ]; then
+            echo "::notice::$source is not in this ref; nothing deployed"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          jq -e '.client_id == "https://mcp.entoli.byterepair.io/oauth/client.json"' "$source" > /dev/null
+          mkdir -p site/oauth
+          cp "$source" site/oauth/client.json
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.document.outputs.found == 'true'
+        uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.found == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5.0.1
